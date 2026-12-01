@@ -48,6 +48,7 @@ static class Program
                 case "stop": return Stop();
                 case "watch": return Watch(args.Length > 1 ? int.Parse(args[1]) : 20);
                 case "detect": return Detect();
+                case "diag87": return Diag87();
                 default:
                     Console.WriteLine("usage: VddProbe status|hold [w h hz]|solo [w h hz]|stop|watch [s]|detect");
                     return 2;
@@ -293,6 +294,74 @@ static class Program
     // ================================================================
     //  detect
     // ================================================================
+
+    // ================================================================
+    //  diag87：重現「無法開關螢幕：參數錯誤（87）」，只用 SDC_VALIDATE，不真的關螢幕
+    // ================================================================
+
+    const uint SDC_VALIDATE = 0x40;
+
+    static unsafe int Diag87()
+    {
+        string path = FindInterfacePath() ?? throw new InvalidOperationException("SudoVDA interface not found");
+        using (var dev = new Vda(path))
+        {
+            var target = dev.Add(1920, 1080, 60);
+            var stop = new ManualResetEvent(false);
+            new Thread(() => { while (!stop.WaitOne(500)) try { dev.Ping(); } catch { } }) { IsBackground = true }.Start();
+            try
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while (!TargetPresent(target) && sw.ElapsedMilliseconds < 5000) Thread.Sleep(100);
+                Thread.Sleep(1500);   // 讓 Windows 依記憶套用配置
+                var (paths, modes) = Query(QDC_ALL_PATHS);
+                var vpaths = paths.Where(p => Same(p.targetInfo, target)).ToList();
+                bool active = vpaths.Any(p => (p.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0);
+                Log("VIRTUAL_ACTIVE_AFTER_CREATE=" + active + " ACTIVE=" + DescribeActive());
+
+                // 與 WindowsMonitorSystem.SetActiveTargets 相同的組法：開啟中的就保留它的模式，否則選一條沒用過的來源、模式交給系統
+                var p0 = vpaths.OrderByDescending(p => (p.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0).First();
+                var keptModes = new List<DISPLAYCONFIG_MODE_INFO>();
+                var p1 = p0;
+                if (active)
+                {
+                    if (p0.sourceInfo.modeInfoIdx < modes.Length) { keptModes.Add(modes[p0.sourceInfo.modeInfoIdx]); p1.sourceInfo.modeInfoIdx = 0; }
+                    if (p0.targetInfo.modeInfoIdx < modes.Length) { keptModes.Add(modes[p0.targetInfo.modeInfoIdx]); p1.targetInfo.modeInfoIdx = (uint)(keptModes.Count - 1); }
+                    if (keptModes.Count > 0)
+                        fixed (DISPLAYCONFIG_MODE_INFO* m = &keptModes.ToArray()[0])
+                            Log("SOURCE_MODE type=" + m->infoType + " pos=(" + *(int*)((byte*)m + 28) + "," + *(int*)((byte*)m + 32) + ") size=" + *(uint*)((byte*)m + 16) + "x" + *(uint*)((byte*)m + 20));
+                }
+                else
+                {
+                    p1.flags = DISPLAYCONFIG_PATH_ACTIVE;
+                    p1.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                    p1.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                }
+                uint flags = SDC_VALIDATE | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
+                var arr = keptModes.Count == 0 ? null : keptModes.ToArray();
+                Log("VALIDATE_AS_APP=" + SetDisplayConfig(1, new[] { p1 }, (uint)keptModes.Count, arr, flags));
+
+                if (arr != null)
+                {
+                    // 假設 1：來源位置不在 (0,0)，桌面沒有主螢幕 → 87。把位置改成 (0,0) 再驗證
+                    var fixedArr = (DISPLAYCONFIG_MODE_INFO[])arr.Clone();
+                    fixed (DISPLAYCONFIG_MODE_INFO* m = &fixedArr[0]) { *(int*)((byte*)m + 28) = 0; *(int*)((byte*)m + 32) = 0; }
+                    Log("VALIDATE_ORIGIN=" + SetDisplayConfig(1, new[] { p1 }, (uint)fixedArr.Length, fixedArr, flags));
+                    // 假設 2：不帶任何模式、交給系統選
+                    var p2 = p0;
+                    p2.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                    p2.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                    Log("VALIDATE_NO_MODES=" + SetDisplayConfig(1, new[] { p2 }, 0, null, flags));
+                }
+            }
+            finally
+            {
+                stop.Set();
+                dev.Remove();
+            }
+        }
+        return 0;
+    }
 
     static int Detect()
     {

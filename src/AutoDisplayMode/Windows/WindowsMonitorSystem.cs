@@ -394,6 +394,23 @@ namespace AutoDisplayMode.Windows
                 usedSources.Add(SourceKey(p));
             }
 
+            // 保留的路徑沿用原本的桌面位置。關掉原點 (0,0) 的螢幕、只留其他螢幕時（例如 Windows 把剛建立的虛擬螢幕延伸到
+            // (3840,0)，潛行模式再關掉其他所有螢幕），桌面上就沒有螢幕在原點，SetDisplayConfig 會回傳 ERROR_INVALID_PARAMETER。
+            // 整體平移，讓第一台保留的螢幕回到原點（相對位置不變；之後再以 ChangeDisplaySettingsEx 設定正確的座標）。
+            int originIndex = resultModes.FindIndex(m => m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE);
+            if (originIndex >= 0 && !resultModes.Any(m => m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE && m.sourcePositionX == 0 && m.sourcePositionY == 0))
+            {
+                int dx = resultModes[originIndex].sourcePositionX, dy = resultModes[originIndex].sourcePositionY;
+                for (int i = 0; i < resultModes.Count; i++)
+                {
+                    if (resultModes[i].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) continue;
+                    var m = resultModes[i];
+                    m.sourcePositionX -= dx;
+                    m.sourcePositionY -= dy;
+                    resultModes[i] = m;
+                }
+            }
+
             // 沒有任何模式（例如只開剛建立的虛擬螢幕）時要傳 NULL，傳空陣列會得到 ERROR_INVALID_PARAMETER
             DISPLAYCONFIG_MODE_INFO[]? modeArray = resultModes.Count == 0 ? null : resultModes.ToArray();
             int err = SetDisplayConfig((uint)result.Count, result.ToArray(), (uint)resultModes.Count, modeArray,
@@ -696,6 +713,7 @@ namespace AutoDisplayMode.Windows
         const uint QDC_ONLY_ACTIVE_PATHS = 0x2;
         const uint DISPLAYCONFIG_PATH_ACTIVE = 0x1;
         const uint DISPLAYCONFIG_PATH_MODE_IDX_INVALID = 0xFFFFFFFF;
+        const uint DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE = 1;
         const uint SDC_USE_SUPPLIED_DISPLAY_CONFIG = 0x20;
         const uint SDC_APPLY = 0x80;
         const uint SDC_SAVE_TO_DATABASE = 0x200;
@@ -800,8 +818,8 @@ namespace AutoDisplayMode.Windows
         }
 
         /// <summary>
-        /// QueryDisplayConfig 的模式陣列元素。只宣告共同的開頭欄位；聯集部分不讀取，
-        /// 但整個結構可直接複製（blittable，64 位元組原樣保留）再交給 SetDisplayConfig。
+        /// QueryDisplayConfig 的模式陣列元素。只宣告共同的開頭欄位，以及來源模式（infoType = 1）的桌面位置；
+        /// 其他聯集部分不讀取，但整個結構可直接複製（blittable，64 位元組原樣保留）再交給 SetDisplayConfig。
         /// </summary>
         [StructLayout(LayoutKind.Explicit, Size = 64)]
         struct DISPLAYCONFIG_MODE_INFO
@@ -809,6 +827,9 @@ namespace AutoDisplayMode.Windows
             [FieldOffset(0)] public uint infoType;
             [FieldOffset(4)] public uint id;
             [FieldOffset(8)] public LUID adapterId;
+            /// <summary>來源模式（DISPLAYCONFIG_SOURCE_MODE.position）的桌面座標；只在 infoType = 1 時有意義。</summary>
+            [FieldOffset(28)] public int sourcePositionX;
+            [FieldOffset(32)] public int sourcePositionY;
         }
 
         [StructLayout(LayoutKind.Sequential)]

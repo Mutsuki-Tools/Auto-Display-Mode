@@ -52,12 +52,16 @@ namespace AutoDisplayMode.Windows
 
         public void Create(VideoMode mode)
         {
-            // 先開啟驅動（之後的心跳要用），已經存在時（例如上一個程式留下的）才沿用
+            // 每次都重新開啟驅動（之後的心跳要用）。協調者只在沒有虛擬螢幕時呼叫 Create，所以還留著的控制代碼一定是舊的：
+            // 虛擬螢幕意外消失（例如驅動當掉後重新啟動）時協調者不會呼叫 Remove，沿用它會得到「控制代碼無效（6）」。
             SafeFileHandle handle;
             lock (gate)
             {
-                handle = device ??= Open() ?? throw new InvalidOperationException(
-                    "找不到虛擬螢幕驅動。請在設定視窗的「一般設定」分頁安裝驅動（安裝後如果仍是這樣，可能需要重新開機）。");
+                device?.Dispose();
+                device = null;
+                handle = device = Open() ?? throw new InvalidOperationException(
+                    "找不到虛擬螢幕驅動，或驅動已停止運作（可能曾經當掉）。請到設定視窗的「一般設定」分頁看驅動狀態：" +
+                    "未安裝就按「安裝驅動」；已安裝卻仍然這樣，請重新開機，或按「移除驅動」後重新安裝。");
             }
             if (Exists)
             {
